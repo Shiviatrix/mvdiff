@@ -1,0 +1,62 @@
+.TH MVDIFF 1 "2026-12-21" "mvdiff" "User Commands"
+.SH NAME
+mvdiff \- move-aware diff, patch, merge, and backport tool
+.SH SYNOPSIS
+.B mvdiff
+[\fB\-v\fR|\fB\-\-version\fR]
+[\fB\-h\fR|\fB\-\-help\fR]
+[\fB\-P\fR|\fB\-\-no\-pager\fR]
+.I command
+.RI [ args... ]
+.SH DESCRIPTION
+.B mvdiff
+is a C11 tool for tracking moved code blocks, edits inside moved blocks,
+cross-file 3-way merges, and history-walking backports across git commits.
+Parser mode is auto-selected by extension (\fB\-\-braces\fR or \fB\-\-indent\fR).
+Long output is paged through \fBMVDIFF_PAGER\fR, \fBGIT_PAGER\fR, \fBPAGER\fR, or \fBless\fR when stdout is a terminal.
+Color output honors \fB\-\-color\fR=\fIauto|always|never\fR, \fB\-\-no\-color\fR, \fBNO_COLOR\fR, and \fBTERM=dumb\fR.
+.SH COMMANDS
+.TP
+.B show \fIold\fR \fInew\fR [\fB\-i\fR] [\fB\-\-color\fR[=\fIauto|always|never\fR]] [\fB\-\-no\-color\fR] [\fB\-\-no\-pager\fR] [\fImode\fR]
+Display a unified move-aware diff.
+.TP
+.B diff \fIold\fR \fInew\fR [\fB\-o\fR \fIout\fR] [\fImode\fR]
+Emit a reversible move-aware patch file.
+.TP
+.B stat \fIold\fR \fInew\fR [\fB\-\-porcelain\fR] [\fB\-\-color\fR[=\fIauto|always|never\fR]] [\fB\-\-no\-color\fR] [\fImode\fR]
+Print a diffstat summary (or key=value counts with \fB\-\-porcelain\fR).
+.TP
+.B apply [\fB\-R\fR] \fIfile\fR \fIpatch\fR [\fB\-o\fR \fIout\fR] [\fImode\fR]
+Apply a patch forward or in reverse (\fB\-R\fR).
+.TP
+.B merge \fIbase\fR \fIours\fR \fItheirs\fR [\fB\-o\fR \fIout\fR] [\fImode\fR]
+Perform a move-aware 3-way merge.
+.TP
+.B merge-dirs \fIbase_dir\fR \fIours_dir\fR \fItheirs_dir\fR \fB\-o\fR \fIout_dir\fR
+Perform a cross-file move-aware 3-way merge across directory trees.
+.TP
+.B diff-dirs \fIold_dir\fR \fInew_dir\fR [\fB\-\-no\-pager\fR]
+Detect code blocks moved between files across two directories.
+.TP
+.B trace \fIfile\fR:\fIstart\fR\-\fIend\fR [\fIfrom\fR..\fIto\fR] [\fB\-\-color\fR[=\fIauto|always|never\fR]] [\fB\-\-no\-color\fR] [\fB\-\-no\-pager\fR]
+Trace a line range across git commits following moves, splits, renames, and indent shifts.
+.TP
+.B backport \fIfix-commit\fR [\fB\-\-onto\fR \fIref\fR] [\fB\-\-exclude\fR \fIpath\fR] [\fB\-i\fR] [\fB\-\-dry-run\fR]
+Transport a commit across moved or renamed history onto \fIref\fR (default \fBHEAD\fR).
+Stops on broken lineage, conflicts, integrity check failures, or missing prerequisite symbols.
+.TP
+.B git-install [\fB\-\-local\fR|\fB\-\-global\fR] [\fB\-\-with-diff\fR] [\fB\-\-uninstall\fR]
+Install or remove git merge driver and optional external diff config.
+.TP
+.B git-merge-strategy \fIbase\fR \fB\-\-\fR \fIhead\fR \fIremote\fR
+Native git merge strategy (invoked via \fBgit merge \-s mvdiff\fR).
+.SH EXIT STATUS
+.B 0
+on success,
+.B 1
+on merge conflicts, broken lineage, or refused backport,
+.B 2
+on usage, I/O, or git errors.
+.SH SEE ALSO
+.BR git (1),
+.BR diff (1)

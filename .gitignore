@@ -1,0 +1,12 @@
+# binaries
+mvdiff
+mvdiff-san
+git-merge-mvdiff
+
+# build and os junk
+*.o
+*.a
+*.dSYM/
+*.mvd
+*.tmp.*
+.DS_Store

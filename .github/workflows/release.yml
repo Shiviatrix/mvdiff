@@ -1,0 +1,248 @@
+name: CI and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+jobs:
+  ci:
+    name: CI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build mvdiff and sanitizer binary
+        run: make && make san
+
+      - name: Smoke test mvdiff (stat, diff/apply/-R, merge)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          cat > "$tmp_dir/old.c" <<'EOF'
+          int alpha(int x) {
+              int y = x + 1;
+              int z = y + 2;
+              int w = z + 3;
+              return w * 2;
+          }
+
+          int beta(int x) {
+              int a = x - 1;
+              int b = a - 2;
+              return b * 3;
+          }
+          EOF
+          cat > "$tmp_dir/new.c" <<'EOF'
+          int beta(int x) {
+              int a = x - 1;
+              int b = a - 2;
+              return b * 3;
+          }
+
+          int alpha(int x) {
+              int y = x + 1;
+              int z = y + 2;
+              int w = z + 3;
+              return w * 2;
+          }
+          EOF
+          cat > "$tmp_dir/theirs.c" <<'EOF'
+          int alpha(int x) {
+              int y = x + 10;
+              int z = y + 2;
+              int w = z + 3;
+              return w * 2;
+          }
+
+          int beta(int x) {
+              int a = x - 1;
+              int b = a - 2;
+              return b * 3;
+          }
+          EOF
+          out="$(./mvdiff stat --porcelain "$tmp_dir/old.c" "$tmp_dir/new.c")"
+          echo "$out"
+          echo "$out" | grep -q 'old_lines='
+          echo "$out" | grep -q 'moves=1'
+          ./mvdiff-san diff "$tmp_dir/old.c" "$tmp_dir/new.c" -o "$tmp_dir/p.mvd"
+          ./mvdiff-san apply "$tmp_dir/old.c" "$tmp_dir/p.mvd" -o "$tmp_dir/fwd.c"
+          cmp "$tmp_dir/new.c" "$tmp_dir/fwd.c"
+          ./mvdiff-san apply -R "$tmp_dir/new.c" "$tmp_dir/p.mvd" -o "$tmp_dir/rev.c"
+          cmp "$tmp_dir/old.c" "$tmp_dir/rev.c"
+          ./mvdiff-san merge "$tmp_dir/old.c" "$tmp_dir/new.c" "$tmp_dir/theirs.c" -o "$tmp_dir/merged.c"
+          grep -q 'int y = x + 10;' "$tmp_dir/merged.c"
+
+  release:
+    name: Build (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: ci
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+            archive: tar.gz
+            bin: mvdiff
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            bin: mvdiff
+          - target: macos-arm64
+            os: macos-latest
+            archive: tar.gz
+            bin: mvdiff
+            arch_flag: -arch arm64
+          - target: macos-x86_64
+            os: macos-latest
+            archive: tar.gz
+            bin: mvdiff
+            arch_flag: -arch x86_64
+          # Note: src/main.c uses POSIX headers (<dirent.h>, <sys/stat.h> with
+          # lstat(), and <unistd.h>). MSYS2's MSYS runtime supplies them via
+          # msys-2.0.dll. For a standalone MinGW/UCRT executable with no MSYS
+          # DLL dependency, guard lstat() -> stat() under _WIN32 in src/main.c.
+          - target: windows-x86_64
+            os: windows-latest
+            archive: zip
+            bin: mvdiff.exe
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools (linux-x86_64 static build)
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Setup MSYS2 (windows-x86_64)
+        if: matrix.target == 'windows-x86_64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: gcc zip
+
+      - name: Build linux-x86_64 static binary
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          musl-gcc -std=c11 -O2 -Wall -Wextra -Werror -static \
+            -o mvdiff \
+            src/util.c src/ast.c src/diff.c src/patch.c src/rename.c src/merge.c src/multi.c src/mergedir.c src/walk.c src/git.c src/show.c src/main.c
+          strip mvdiff
+
+      - name: Build linux-aarch64 binary
+        if: matrix.target == 'linux-aarch64'
+        run: |
+          # Alternatively, cross-compile on ubuntu-latest with aarch64-linux-gnu-gcc.
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
+            -o mvdiff \
+            src/util.c src/ast.c src/diff.c src/patch.c src/rename.c src/merge.c src/multi.c src/mergedir.c src/walk.c src/git.c src/show.c src/main.c
+          strip mvdiff
+
+      - name: Build macOS binary (${{ matrix.target }})
+        if: startsWith(matrix.target, 'macos-')
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror ${{ matrix.arch_flag }} \
+            -o mvdiff \
+            src/util.c src/ast.c src/diff.c src/patch.c src/rename.c src/merge.c src/multi.c src/mergedir.c src/walk.c src/git.c src/show.c src/main.c
+          strip -x mvdiff
+
+      - name: Build windows-x86_64 binary
+        if: matrix.target == 'windows-x86_64'
+        shell: msys2 {0}
+        run: |
+          # Copy msys-2.0.dll alongside mvdiff.exe so the archive runs outside MSYS2.
+          gcc -std=c11 -O2 -Wall -Wextra -Werror \
+            -o mvdiff.exe \
+            src/util.c src/ast.c src/diff.c src/patch.c src/rename.c src/merge.c src/multi.c src/mergedir.c src/walk.c src/git.c src/show.c src/main.c
+          strip mvdiff.exe
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          pkg="mvdiff-${version}-${{ matrix.target }}"
+          mkdir -p "$pkg"
+          cp "${{ matrix.bin }}" man/mvdiff.1 README.md "$pkg/"
+          if [ -f docs/benchmarks.md ]; then
+            cp docs/benchmarks.md "$pkg/"
+          fi
+          tar -czf "${pkg}.tar.gz" "$pkg"
+          echo "ASSET=${pkg}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          pkg="mvdiff-${version}-${{ matrix.target }}"
+          mkdir -p "$pkg"
+          cp "${{ matrix.bin }}" man/mvdiff.1 README.md "$pkg/"
+          if [ -f docs/benchmarks.md ]; then
+            cp docs/benchmarks.md "$pkg/"
+          fi
+          if [ -f /usr/bin/msys-2.0.dll ]; then
+            cp /usr/bin/msys-2.0.dll "$pkg/"
+          fi
+          zip -r "${pkg}.zip" "$pkg"
+          echo "ASSET=${pkg}.zip" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mvdiff-${{ matrix.target }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum mvdiff-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/mvdiff-*
+            dist/SHA256SUMS.txt
